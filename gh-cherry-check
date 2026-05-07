@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -e
+
+VERSION="0.1.0"
+
+usage() {
+  cat <<EOF
+Usage: gh cherry-check <base> <head> [options]
+
+Check for missing cherry-picks from <base> into <head>,
+and compare actual file differences between branches.
+
+Arguments:
+  <base>   The branch that should be cherry-picked from (e.g. production)
+  <head>   The branch that should contain the cherry-picks (e.g. main)
+
+Options:
+  --diff [git diff options...]   Show file diff between branches (git diff base..head)
+  --version                      Show version
+  -h, --help                     Show this help
+
+Examples:
+  gh cherry-check production main
+  gh cherry-check production main --diff
+  gh cherry-check production main --diff --name-only
+  gh cherry-check production main --diff --stat
+  gh cherry-check production main --diff -w
+
+Notes:
+  Default (no --diff): shows commits in <base> not cherry-picked into <head>
+  --diff: shows actual file content differences (ignores commit history)
+EOF
+}
+
+# Resolve branch to origin/branch if available, otherwise use local
+resolve_branch() {
+  local branch=$1
+  if git rev-parse --verify "origin/$branch" > /dev/null 2>&1; then
+    echo "origin/$branch"
+  elif git rev-parse --verify "$branch" > /dev/null 2>&1; then
+    echo "$branch"
+  else
+    echo "Error: Branch '$branch' not found locally or in origin" >&2
+    exit 1
+  fi
+}
+
+if [ $# -lt 2 ]; then
+  usage
+  exit 1
+fi
+
+case "$1" in
+  -h|--help)   usage; exit 0 ;;
+  --version)   echo "gh-cherry-check $VERSION"; exit 0 ;;
+esac
+
+BASE=$1
+HEAD=$2
+shift 2
+
+if ! git rev-parse --git-dir > /dev/null 2>&1; then
+  echo "Error: Not a git repository" >&2
+  exit 1
+fi
+
+echo "Fetching latest..." >&2
+git fetch origin "$BASE" "$HEAD" 2>/dev/null
+
+RESOLVED_BASE=$(resolve_branch "$BASE")
+RESOLVED_HEAD=$(resolve_branch "$HEAD")
+
+if [ "${1:-}" = "--diff" ]; then
+  shift
+  git diff "$RESOLVED_BASE..$RESOLVED_HEAD" "$@"
+else
+  RESULT=$(git log "$RESOLVED_BASE...$RESOLVED_HEAD" --cherry-pick --no-merges --oneline --left-only)
+
+  if [ -z "$RESULT" ]; then
+    echo "✅ All commits from '$BASE' are cherry-picked into '$HEAD'."
+  else
+    COUNT=$(echo "$RESULT" | wc -l | tr -d ' ')
+    echo "⚠️  Found $COUNT missing cherry-pick(s) from '$BASE' not in '$HEAD':"
+    echo ""
+    echo "$RESULT"
+    echo ""
+    echo "Tip: Run 'gh cherry-check $BASE $HEAD --diff --name-only' to see affected files."
+  fi
+fi
